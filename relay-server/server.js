@@ -47,7 +47,15 @@ wss.on('connection', ws => {
             ws._room   = code;
             ws._id     = id;
             room.clients.set(id, ws);
-            ws.send(Buffer.from([0xA0, id]));
+            // ⚠️ FIX : on envoyait [0xA0, id] ici, alors que le host reçoit
+            // juste [0xA0] pour le même message. RelayTransport.cs traite 0xA0
+            // comme un message SANS payload (1 octet, toujours) et n'utilise
+            // jamais cet id côté client de toute façon (voir DispatchMessage).
+            // L'octet en trop restait dans le buffer et était relu comme le
+            // TYPE du message suivant -> désync de tout le flux à partir de là
+            // (c'est exactement l'octet "0x02" que tu vois dans le warning,
+            // puisque le 2e client à rejoindre reçoit l'id 2).
+            ws.send(Buffer.from([0xA0]));
             room.host.send(Buffer.from([0xA1, id]));
             console.log(`[+] Client ${id} → ${code}`);
         }
