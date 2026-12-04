@@ -60,9 +60,10 @@ test.after(async () => {
 test("legacy V1 host/client handshake still works", async () => {
     const host = await connectWithHandshake(v1("host", "ABC234"));
     assert.deepEqual([...host.response], [0xA0]);
+    const hostJoinNotice = receive(host.ws);
     const client = await connectWithHandshake(v1("client", "ABC234"));
     assert.deepEqual([...client.response], [0xA0]);
-    assert.deepEqual([...(await receive(host.ws))], [0xA1, 1]);
+    assert.deepEqual([...(await hostJoinNotice)], [0xA1, 1]);
     client.ws.close();
     host.ws.close();
 });
@@ -73,22 +74,25 @@ test("V2 isolates identical room codes across game IDs", async () => {
     assert.deepEqual([...hostA.response], [0xA0]);
     assert.deepEqual([...hostB.response], [0xA0]);
 
+    const hostAJoinNotice = receive(hostA.ws);
     const clientA = await connectWithHandshake(v2("client", "game_alpha", "ABC234"));
     assert.deepEqual([...clientA.response], [0xA0]);
-    assert.deepEqual([...(await receive(hostA.ws))], [0xA1, 1]);
+    assert.deepEqual([...(await hostAJoinNotice)], [0xA1, 1]);
 
+    const hostBJoinNotice = receive(hostB.ws);
     const clientB = await connectWithHandshake(v2("client", "game_beta", "ABC234"));
     assert.deepEqual([...clientB.response], [0xA0]);
-    assert.deepEqual([...(await receive(hostB.ws))], [0xA1, 1]);
+    assert.deepEqual([...(await hostBJoinNotice)], [0xA1, 1]);
 
     for (const ws of [clientA.ws, clientB.ws, hostA.ws, hostB.ws]) ws.close();
 });
 
 test("V2 enforces maxPlayers including the host", async () => {
     const host = await connectWithHandshake(v2("host", "capacity_test", "DEF234", 2));
+    const hostJoinNotice = receive(host.ws);
     const first = await connectWithHandshake(v2("client", "capacity_test", "DEF234"));
     assert.deepEqual([...first.response], [0xA0]);
-    assert.deepEqual([...(await receive(host.ws))], [0xA1, 1]);
+    assert.deepEqual([...(await hostJoinNotice)], [0xA1, 1]);
 
     const second = await connectWithHandshake(v2("client", "capacity_test", "DEF234"));
     assert.deepEqual([...second.response], [0xE3]);
