@@ -1,108 +1,235 @@
-// ============================================================
-// server.js — Backrooms Relay WebSocket
-// Compatible Render.com (HTTP + WS sur le même port)
-// ============================================================
-const http      = require('http');
-const WebSocket = require('ws');
+// Backrooms Relay — dual protocol (legacy V1 + isolated multigame V2).
+// V1 is intentionally preserved for the existing Backrooms build.
+// V2 scopes every room by gameId and enforces the host-declared player limit.
+"use strict";
+const http = require("http");
+const WebSocket = require("ws");
+const PORT = Number(process.env.PORT || 8080);
+const MAX_GAME_ID_BYTES = 48;
+const MAX_PLAYERS = 255;
+const ROOM_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
+const GAME_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 
-const PORT  = process.env.PORT || 8080;
-const rooms = new Map();
+function sendByte(ws, value) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(Buffer.from([value]));
+}
 
-// Render a besoin d'un serveur HTTP pour les health checks
-const httpServer = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end(`Backrooms Relay OK — ${rooms.size} salon(s) actif(s)`);
-});
+function allocateClientId(room) {
+    for (let attempt = 0; attempt < 254; attempt++) {
+        const candidate = room.nextId;
+        room.nextId = room.nextId >= 254 ? 1 : room.nextId + 1;
+        if (!room.clients.has(candidate)) return candidate;
+    }
+    return null;
+}
 
-const wss = new WebSocket.Server({ server: httpServer });
+function parseHandshake(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 1) return null;
+    const type = buf[0];
 
-wss.on('connection', ws => {
-    ws._room   = null;
-    ws._isHost = false;
-    ws._id     = null;
+    // V1: [0x01 host | 0x02 client][6 ASCII room-code bytes]
+    if (type === 0x01 || type === 0x02) {
+        if (buf.length !== 7) return { error: 0xE2 };
+        const code = buf.subarray(1, 7).toString("ascii");
+        if (!ROOM_CODE_RE.test(code)) return { error: 0xE2 };
+        return { version: 1, role: type === 0x01 ? "host" : "client",
+            gameId: null, code, maxPlayers: MAX_PLAYERS };
+    }
 
-    ws.on('message', raw => {
-        const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-        if (buf.length < 1) return;
-        const type = buf[0];
+    // V2 host: [0x11][gameIdLength][gameId ASCII][roomCode:6][maxPlayers]
+    // V2 join: [0x12][gameIdLength][gameId ASCII][roomCode:6]
+    if (type === 0x11 || type === 0x12) {
+        if (buf.length < 2) return { error: 0xE2 };
+        const gameIdLength = buf[1];
+        const role = type === 0x11 ? "host" : "client";
+        const expectedLength = 2 + gameIdLength + 6 + (role === "host" ? 1 : 0);
+        if (gameIdLength < 1 || gameIdLength > MAX_GAME_ID_BYTES || buf.length !== expectedLength)
+            return { error: 0xE2 };
 
-        if (type === 0x01) {                          // HOST REGISTER
-            if (buf.length < 7) return;
-            const code = buf.slice(1, 7).toString('ascii');
-            if (rooms.has(code)) { ws.send(Buffer.from([0xE1])); return; }
-            ws._isHost = true;
-            ws._room   = code;
-            rooms.set(code, { host: ws, clients: new Map(), nextId: 1 });
-            ws.send(Buffer.from([0xA0]));
-            console.log(`[+] Salon : ${code}`);
+        const idBytes = buf.subarray(2, 2 + gameIdLength);
+        for (const byte of idBytes) {
+            const valid = (byte >= 0x61 && byte <= 0x7A) ||
+                (byte >= 0x30 && byte <= 0x39) || byte === 0x5F || byte === 0x2D;
+            if (!valid) return { error: 0xE2 };
         }
+        const gameId = idBytes.toString("ascii");
+        if (!GAME_ID_RE.test(gameId)) return { error: 0xE2 };
 
-        else if (type === 0x02) {                     // CLIENT JOIN
-            if (buf.length < 7) return;
-            const code = buf.slice(1, 7).toString('ascii');
-            const room = rooms.get(code);
-            if (!room) { ws.send(Buffer.from([0xE2])); return; }
-            const id = room.nextId++;
-            ws._isHost = false;
-            ws._room   = code;
-            ws._id     = id;
-            room.clients.set(id, ws);
-            // ⚠️ FIX : on envoyait [0xA0, id] ici, alors que le host reçoit
-            // juste [0xA0] pour le même message. RelayTransport.cs traite 0xA0
-            // comme un message SANS payload (1 octet, toujours) et n'utilise
-            // jamais cet id côté client de toute façon (voir DispatchMessage).
-            // L'octet en trop restait dans le buffer et était relu comme le
-            // TYPE du message suivant -> désync de tout le flux à partir de là
-            // (c'est exactement l'octet "0x02" que tu vois dans le warning,
-            // puisque le 2e client à rejoindre reçoit l'id 2).
-            ws.send(Buffer.from([0xA0]));
-            room.host.send(Buffer.from([0xA1, id]));
-            console.log(`[+] Client ${id} → ${code}`);
+        const codeOffset = 2 + gameIdLength;
+        const code = buf.subarray(codeOffset, codeOffset + 6).toString("ascii");
+        if (!ROOM_CODE_RE.test(code)) return { error: 0xE2 };
+
+        let maxPlayers = MAX_PLAYERS;
+        if (role === "host") {
+            maxPlayers = buf[codeOffset + 6];
+            if (maxPlayers < 2 || maxPlayers > MAX_PLAYERS) return { error: 0xE2 };
         }
+        return { version: 2, role, gameId, code, maxPlayers };
+    }
+    return { error: 0xE2 };
+}
 
-        else if (type === 0x03) {                     // HOST → CLIENT
-            if (!ws._isHost || buf.length < 2) return;
-            const room = rooms.get(ws._room);
-            if (!room) return;
-            const target = room.clients.get(buf[1]);
-            if (target?.readyState === WebSocket.OPEN) {
-                const fwd = Buffer.allocUnsafe(buf.length - 1);
-                fwd[0] = 0xA3;
-                buf.copy(fwd, 1, 2);
-                target.send(fwd);
+function createRelayServer(options = {}) {
+    const logger = options.logger || console;
+    const rooms = new Map();
+
+    const httpServer = http.createServer((req, res) => {
+        if (req.url === "/health") {
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ ok: true, activeRooms: rooms.size, protocols: [1, 2] }));
+            return;
+        }
+        // Preserve the existing Render root health-check response.
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Backrooms Relay OK — " + rooms.size + " salon(s) actif(s)");
+    });
+
+    const wss = new WebSocket.Server({
+        server: httpServer,
+        maxPayload: 16 * 1024 * 1024,
+        perMessageDeflate: false
+    });
+
+    wss.on("connection", ws => {
+        ws._handshakeComplete = false;
+        ws._roomKey = null;
+        ws._isHost = false;
+        ws._id = null;
+
+        ws.on("message", raw => {
+            const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+            if (buf.length < 1 || ws._rejected) return;
+
+            if (!ws._handshakeComplete) {
+                const handshake = parseHandshake(buf);
+                if (!handshake || handshake.error) {
+                    ws._rejected = true;
+                    sendByte(ws, handshake?.error || 0xE2);
+                    return;
+                }
+
+                const roomKey = handshake.version === 1
+                    ? "legacy:" + handshake.code
+                    : "game:" + handshake.gameId + ":" + handshake.code;
+
+                if (handshake.role === "host") {
+                    if (rooms.has(roomKey)) {
+                        ws._rejected = true;
+                        sendByte(ws, 0xE1);
+                        return;
+                    }
+                    const room = {
+                        host: ws, clients: new Map(), nextId: 1,
+                        protocolVersion: handshake.version, gameId: handshake.gameId,
+                        code: handshake.code, maxPlayers: handshake.maxPlayers
+                    };
+                    rooms.set(roomKey, room);
+                    ws._handshakeComplete = true;
+                    ws._isHost = true;
+                    ws._roomKey = roomKey;
+                    sendByte(ws, 0xA0);
+                    logger.log("[+] Salon " + (handshake.gameId ? handshake.gameId + "/" : "") + handshake.code);
+                    return;
+                }
+
+                const room = rooms.get(roomKey);
+                if (!room) {
+                    ws._rejected = true;
+                    sendByte(ws, 0xE2);
+                    return;
+                }
+                // maxPlayers includes the host.
+                if (room.clients.size + 1 >= room.maxPlayers) {
+                    ws._rejected = true;
+                    sendByte(ws, 0xE3);
+                    return;
+                }
+
+                const id = allocateClientId(room);
+                if (id === null) {
+                    ws._rejected = true;
+                    sendByte(ws, 0xE3);
+                    return;
+                }
+                ws._handshakeComplete = true;
+                ws._isHost = false;
+                ws._roomKey = roomKey;
+                ws._id = id;
+                room.clients.set(id, ws);
+                sendByte(ws, 0xA0);
+                if (room.host.readyState === WebSocket.OPEN)
+                    room.host.send(Buffer.from([0xA1, id]));
+                logger.log("[+] Client " + id + " → " + (handshake.gameId ? handshake.gameId + "/" : "") + handshake.code);
+                return;
             }
-        }
 
-        else if (type === 0x04) {                     // CLIENT → HOST
-            if (ws._isHost) return;
-            const room = rooms.get(ws._room);
-            if (!room || room.host.readyState !== WebSocket.OPEN) return;
-            const fwd = Buffer.allocUnsafe(buf.length + 1);
-            fwd[0] = 0xA3;
-            fwd[1] = ws._id;
-            buf.copy(fwd, 2, 1);
-            room.host.send(fwd);
-        }
+            const room = rooms.get(ws._roomKey);
+            if (!room) return;
+
+            if (buf[0] === 0x03) { // HOST -> CLIENT
+                if (!ws._isHost || buf.length < 2) return;
+                const target = room.clients.get(buf[1]);
+                if (target?.readyState === WebSocket.OPEN) {
+                    const forwarded = Buffer.allocUnsafe(buf.length - 1);
+                    forwarded[0] = 0xA3;
+                    buf.copy(forwarded, 1, 2);
+                    target.send(forwarded);
+                }
+            } else if (buf[0] === 0x04) { // CLIENT -> HOST
+                if (ws._isHost || ws._id === null || room.host.readyState !== WebSocket.OPEN) return;
+                const forwarded = Buffer.allocUnsafe(buf.length + 1);
+                forwarded[0] = 0xA3;
+                forwarded[1] = ws._id;
+                buf.copy(forwarded, 2, 1);
+                room.host.send(forwarded);
+            }
+        });
+
+        ws.on("close", () => {
+            if (!ws._roomKey) return;
+            const room = rooms.get(ws._roomKey);
+            if (!room) return;
+            if (ws._isHost) {
+                for (const client of room.clients.values()) {
+                    if (client.readyState === WebSocket.OPEN)
+                        client.send(Buffer.from([0xA2, 0xFF]));
+                }
+                rooms.delete(ws._roomKey);
+                logger.log("[-] Salon fermé : " + ws._roomKey);
+            } else if (ws._id !== null) {
+                room.clients.delete(ws._id);
+                if (room.host.readyState === WebSocket.OPEN)
+                    room.host.send(Buffer.from([0xA2, ws._id]));
+            }
+        });
+        ws.on("error", err => logger.error("[!]", err.message));
     });
 
-    ws.on('close', () => {
-        if (!ws._room) return;
-        const room = rooms.get(ws._room);
-        if (!room) return;
-        if (ws._isHost) {
-            room.clients.forEach(c => {
-                if (c.readyState === WebSocket.OPEN) c.send(Buffer.from([0xA2, 0xFF]));
-            });
-            rooms.delete(ws._room);
-            console.log(`[-] Salon fermé : ${ws._room}`);
-        } else {
-            room.clients.delete(ws._id);
-            if (room.host.readyState === WebSocket.OPEN)
-                room.host.send(Buffer.from([0xA2, ws._id]));
+    // Remove half-open sockets so abandoned connections do not hold player slots.
+    const heartbeat = setInterval(() => {
+        for (const ws of wss.clients) {
+            if (ws.isAlive === false) {
+                ws.terminate();
+                continue;
+            }
+            ws.isAlive = false;
+            ws.ping();
         }
+    }, 30000);
+    heartbeat.unref?.();
+    wss.on("connection", ws => {
+        ws.isAlive = true;
+        ws.on("pong", () => { ws.isAlive = true; });
     });
+    httpServer.on("close", () => clearInterval(heartbeat));
 
-    ws.on('error', err => console.error('[!]', err.message));
-});
+    return { httpServer, wss, rooms };
+}
 
-httpServer.listen(PORT, () => console.log(`Relay démarré sur le port ${PORT}`));
+if (require.main === module) {
+    const relay = createRelayServer();
+    relay.httpServer.listen(PORT, () => {
+        console.log("Relay démarré sur le port " + PORT + " (protocoles V1 + V2)");
+    });
+}
+module.exports = { createRelayServer, parseHandshake };
