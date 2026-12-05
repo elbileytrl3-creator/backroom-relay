@@ -52,6 +52,25 @@ function createLobbyApi(options = {}) {
     const serviceKey = options.serviceKey || process.env.SUPABASE_SERVICE_ROLE_KEY;
     const fetchImpl = options.fetch || global.fetch;
     const now = options.now || (() => new Date());
+    const requestWindows = new Map();
+
+    function allowRequest(req, route) {
+        const forwarded = req.headers && req.headers["x-forwarded-for"];
+        const ip = (typeof forwarded === "string" ? forwarded.split(",")[0].trim() : "unknown");
+        const key = ip + ":" + route;
+        const current = Date.now();
+        const windowMs = route === "create" ? 5 * 60 * 1000 : 60 * 1000;
+        const limit = route === "create" ? 8 : 120;
+        let entry = requestWindows.get(key);
+        if (!entry || current - entry.start >= windowMs) entry = { start: current, count: 0 };
+        entry.count++;
+        requestWindows.set(key, entry);
+        return entry.count <= limit;
+    }
+
+    function hashHostToken(token) {
+        return crypto.createHash("sha256").update(token).digest("hex");
+    }
 
     async function db(path, init = {}) {
         if (!supabaseUrl || !serviceKey) throw new Error("SUPABASE_SERVER_CONFIG_MISSING");
@@ -80,6 +99,8 @@ function createLobbyApi(options = {}) {
     async function handle(req, res, url) {
         if (req.method === "OPTIONS") return json(res, 204, {});
         const route = url.pathname;
+        const rateKey = route.endsWith("/create") ? "create" : "general";
+        if (!allowRequest(req, rateKey)) return json(res, 429, { error: "rate_limited" });
         try {
             if (req.method === "GET" && route === "/api/lobbies") {
                 const gameId = url.searchParams.get("game_id");
@@ -99,8 +120,10 @@ function createLobbyApi(options = {}) {
                 const maxPlayers = Number(body.max_players);
                 if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 255)
                     return json(res, 400, { error: "invalid_max_players" });
+                const hostToken = crypto.randomBytes(32).toString("hex");
                 const row = {
                     game_id: gameId,
+                    host_token_hash: hashHostToken(hostToken),
                     game_name: String(body.game_name || gameId).slice(0, 80),
                     join_code: body.join_code,
                     room_name: String(body.room_name || "Partie").slice(0, 80),
@@ -114,7 +137,22 @@ function createLobbyApi(options = {}) {
                     last_ping: now().toISOString()
                 };
                 const created = await db("lobbies", { method: "POST", body: JSON.stringify(row) });
-                return json(res, 201, { lobby: Array.isArray(created) ? created[0] : created });
+                const lobby = Array.isArray(created) ? created[0] : created;
+                if (lobby) delete lobby.host_token_hash;
+                return json(res, 201, { lobby, host_token: hostToken });
+            }
+
+            if (route === "/api/lobbies/heartbeat" || route === "/api/lobbies/delete") {
+                if (!validCode(body.join_code)) return json(res, 400, { error: "invalid_join_code" });
+                if (typeof body.host_token !== "string" || body.host_token.length !== 64)
+                    return json(res, 401, { error: "host_token_required" });
+                const authRows = await db("lobbies?select=host_token_hash&game_id=eq." + encodeURIComponent(gameId) +
+                    "&join_code=eq." + encodeURIComponent(body.join_code) + "&limit=1");
+                const storedHash = authRows && authRows[0] && authRows[0].host_token_hash;
+                const suppliedHash = hashHostToken(body.host_token);
+                if (typeof storedHash !== "string" || storedHash.length !== suppliedHash.length ||
+                    !crypto.timingSafeEqual(Buffer.from(storedHash), Buffer.from(suppliedHash)))
+                    return json(res, 403, { error: "invalid_host_token" });
             }
 
             if (route === "/api/lobbies/heartbeat") {
@@ -135,7 +173,6 @@ function createLobbyApi(options = {}) {
             }
 
             if (route === "/api/lobbies/delete") {
-                if (!validCode(body.join_code)) return json(res, 400, { error: "invalid_join_code" });
                 const rows = await db("lobbies?game_id=eq." + encodeURIComponent(gameId) +
                     "&join_code=eq." + encodeURIComponent(body.join_code), { method: "DELETE" });
                 return json(res, 200, { deleted: Array.isArray(rows) ? rows.length : 0 });
