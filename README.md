@@ -27,8 +27,8 @@ All requests and responses use JSON except the public list query.
 | GET | `/api/lobbies?game_id=your_game` | List recent public, not-yet-started rooms for one game |
 | POST | `/api/lobbies/create` | Create a lobby row |
 | POST | `/api/lobbies/join` | Validate a room code and return its lobby |
-| POST | `/api/lobbies/heartbeat` | Update `last_ping`, optional player count and started state |
-| POST | `/api/lobbies/delete` | Delete a room when its host closes it |
+| POST | `/api/lobbies/heartbeat` | Update `last_ping`, optional player count and started state (requires host token) |
+| POST | `/api/lobbies/delete` | Delete a room when its host closes it (requires host token) |
 
 Example create request:
 
@@ -46,7 +46,7 @@ Example create request:
 }
 ```
 
-Every operation is scoped to `game_id`. Room codes are unique per game, so two different games may use the same six-character code. The WebSocket V2 relay independently scopes active rooms by game ID and enforces the actual connection limit; the lobby's player count is informational and should be refreshed by the host.
+Every operation is scoped to `game_id`. Room codes are unique per game, so two different games may use the same six-character code. On creation the API returns a random `host_token` once; keep it in host memory and send it with heartbeat/delete requests. Only its SHA-256 hash is stored in Supabase. Never expose the token in public room listings. Create requests are rate-limited per source IP. The WebSocket V2 relay independently scopes active rooms by game ID and enforces the actual connection limit; the lobby's player count is informational and should be refreshed by the host.
 
 ## Supabase schema
 
@@ -56,6 +56,7 @@ The existing `public.lobbies` table is retained for compatibility. The multigame
 - `current_players` (default 1)
 - `is_started` (default false)
 - `created_at` (default now)
+- `host_token_hash` (stores only the hash of the host's private room-management token)
 - a unique index on `(game_id, join_code)`
 
 The old Backrooms client still talks to Supabase directly. **Do not enable RLS or revoke its existing table grants until that client has been migrated to this API**, otherwise its current lobby flow will stop working. The current table is exposed to the anon/authenticated roles while RLS is disabled; this is a known security issue to resolve during migration.
