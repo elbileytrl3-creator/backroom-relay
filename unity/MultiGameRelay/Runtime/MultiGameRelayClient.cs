@@ -27,6 +27,7 @@ namespace MultiGame.Networking
         Connected,
         ClientJoined,
         ClientLeft,
+        HostDisconnected,
         Data,
         Rejected,
         Error
@@ -37,14 +38,17 @@ namespace MultiGame.Networking
         public RelayServerMessageType Type { get; }
         public byte ClientId { get; }
         public byte[] Payload { get; }
+        public byte ChannelId { get; }
         public byte StatusCode { get; }
 
-        public RelayServerMessage(RelayServerMessageType type, byte clientId = 0, byte[] payload = null, byte statusCode = 0)
+        public RelayServerMessage(RelayServerMessageType type, byte clientId = 0, byte[] payload = null,
+            byte statusCode = 0, byte channelId = 0)
         {
             Type = type;
             ClientId = clientId;
             Payload = payload ?? Array.Empty<byte>();
             StatusCode = statusCode;
+            ChannelId = channelId;
         }
     }
 
@@ -147,28 +151,33 @@ namespace MultiGame.Networking
         }
 
         /// <summary>Host sends a FishNet/opaque transport packet to one connected client.</summary>
-        public Task SendToClientAsync(byte clientId, byte[] payload, CancellationToken cancellationToken = default)
+        public Task SendToClientAsync(byte clientId, byte channelId, byte[] payload, CancellationToken cancellationToken = default)
         {
             if (!_isHost) throw new InvalidOperationException("Only the host can send to a specific client.");
-            return SendPacketAsync(HostToClient, clientId, payload, cancellationToken);
+            return SendPacketAsync(HostToClient, clientId, channelId, payload, cancellationToken);
         }
 
-        /// <summary>Client sends a FishNet/opaque transport packet to the host.</summary>
-        public Task SendToHostAsync(byte[] payload, CancellationToken cancellationToken = default)
+        /// <summary>Client sends a FishNet packet to the host.</summary>
+        public Task SendToHostAsync(byte channelId, byte[] payload, CancellationToken cancellationToken = default)
         {
             if (_isHost) throw new InvalidOperationException("The host does not send through SendToHostAsync.");
-            return SendPacketAsync(ClientToHost, null, payload, cancellationToken);
+            return SendPacketAsync(ClientToHost, null, channelId, payload, cancellationToken);
         }
 
-        private async Task SendPacketAsync(byte routingByte, byte? clientId, byte[] payload, CancellationToken token)
+        private async Task SendPacketAsync(byte routingByte, byte? clientId, byte channelId, byte[] payload, CancellationToken token)
         {
             EnsureConnected();
             if (payload == null) throw new ArgumentNullException(nameof(payload));
+            if (payload.Length > 16 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(payload));
 
-            byte[] packet = new byte[payload.Length + (clientId.HasValue ? 2 : 1)];
+            int headerLength = clientId.HasValue ? 7 : 6;
+            byte[] packet = new byte[payload.Length + headerLength];
             packet[0] = routingByte;
             int offset = 1;
             if (clientId.HasValue) packet[offset++] = clientId.Value;
+            packet[offset++] = channelId;
+            WriteInt32LittleEndian(packet, offset, payload.Length);
+            offset += 4;
             Buffer.BlockCopy(payload, 0, packet, offset, payload.Length);
 
             await _sendLock.WaitAsync(token).ConfigureAwait(false);
@@ -234,13 +243,18 @@ namespace MultiGame.Networking
                             {
                                 if (packet.Length >= 2)
                                 {
-                                    byte[] hostPayload = Slice(packet, 2);
-                                    _events.Enqueue(new RelayServerMessage(RelayServerMessageType.Data, packet[1], hostPayload));
+                                    if (!TryReadDataFrame(packet, 2, out byte channel, out byte[] hostPayload))
+                                        break;
+                                    _events.Enqueue(new RelayServerMessage(RelayServerMessageType.Data,
+                                        packet[1], hostPayload, channelId: channel));
                                 }
                             }
                             else
                             {
-                                _events.Enqueue(new RelayServerMessage(RelayServerMessageType.Data, 0, Slice(packet, 1)));
+                                if (!TryReadDataFrame(packet, 1, out byte channel, out byte[] clientPayload))
+                                    break;
+                                _events.Enqueue(new RelayServerMessage(RelayServerMessageType.Data,
+                                    0, clientPayload, channelId: channel));
                             }
                             break;
                         case RoomAlreadyExists:
@@ -314,12 +328,36 @@ namespace MultiGame.Networking
                     throw new ArgumentException("Room code contains an unsupported character.", nameof(roomCode));
         }
 
-        private static byte[] Slice(byte[] source, int offset)
+        private static bool TryReadDataFrame(byte[] packet, int offset, out byte channelId, out byte[] payload)
         {
-            int length = source.Length - offset;
-            var result = new byte[length];
-            if (length > 0) Buffer.BlockCopy(source, offset, result, 0, length);
-            return result;
+            channelId = 0;
+            payload = Array.Empty<byte>();
+            if (packet == null || packet.Length < offset + 5)
+                return false;
+
+            channelId = packet[offset];
+            int length = ReadInt32LittleEndian(packet, offset + 1);
+            if (length < 0 || length > 16 * 1024 * 1024 || packet.Length != offset + 5 + length)
+                return false;
+
+            payload = new byte[length];
+            if (length > 0)
+                Buffer.BlockCopy(packet, offset + 5, payload, 0, length);
+            return true;
+        }
+
+        private static int ReadInt32LittleEndian(byte[] data, int offset)
+        {
+            return data[offset] | (data[offset + 1] << 8) |
+                (data[offset + 2] << 16) | (data[offset + 3] << 24);
+        }
+
+        private static void WriteInt32LittleEndian(byte[] data, int offset, int value)
+        {
+            data[offset] = (byte)value;
+            data[offset + 1] = (byte)(value >> 8);
+            data[offset + 2] = (byte)(value >> 16);
+            data[offset + 3] = (byte)(value >> 24);
         }
 
         private void SetState(RelayConnectionState state)
