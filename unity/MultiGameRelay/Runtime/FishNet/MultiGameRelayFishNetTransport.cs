@@ -161,7 +161,13 @@ namespace MultiGame.Networking.FishNet
                 _mainThreadEvents.Enqueue(() =>
                 {
                     NetworkManager.LogError("MultiGame Relay host connection failed: " + ex.Message);
+                    _hostLocalClientRequested = false;
+                    _localHostClient = false;
+                    if (_clientState != LocalConnectionState.Stopped)
+                        SetClientState(LocalConnectionState.Stopped);
                     SetServerState(LocalConnectionState.Stopped);
+                    _relay?.Dispose();
+                    _relay = null;
                 });
             }
         }
@@ -180,8 +186,12 @@ namespace MultiGame.Networking.FishNet
             {
                 await _relay.ConnectAsClientAsync(identity.RelayWebSocketUrl, identity.GameId,
                     roomCode).ConfigureAwait(false);
-                _mainThreadEvents.Enqueue(() => SetClientState(
-                    _relay.State == RelayConnectionState.Connected ? LocalConnectionState.Started : LocalConnectionState.Stopped));
+                _mainThreadEvents.Enqueue(() =>
+                {
+                    if (_relay == null) return;
+                    SetClientState(_relay.State == RelayConnectionState.Connected
+                        ? LocalConnectionState.Started : LocalConnectionState.Stopped);
+                });
             }
             catch (Exception ex)
             {
@@ -250,8 +260,21 @@ namespace MultiGame.Networking.FishNet
                 case RelayServerMessageType.Error:
                     _mainThreadEvents.Enqueue(() =>
                     {
-                        if (_isRelayHost) SetServerState(LocalConnectionState.Stopped);
+                        if (_isRelayHost)
+                        {
+                            foreach (int id in new List<int>(_remoteIds)) RemoveRemote(id);
+                            if (_localHostClient)
+                            {
+                                _localHostClient = false;
+                                _hostLocalClientRequested = false;
+                                SetClientState(LocalConnectionState.Stopped);
+                                HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Stopped, 0, Index));
+                            }
+                            SetServerState(LocalConnectionState.Stopped);
+                        }
                         else SetClientState(LocalConnectionState.Stopped);
+                        _relay?.Dispose();
+                        _relay = null;
                     });
                     break;
             }
