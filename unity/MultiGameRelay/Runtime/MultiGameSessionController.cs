@@ -37,11 +37,14 @@ namespace MultiGame.Networking
             bool isPrivate, bool useMic, string language = "fr")
         {
             ValidateReferences();
-            if (_isHosting || networkManager.ServerManager.Started)
-                throw new InvalidOperationException("This instance is already hosting.");
+            if (_isHosting || networkManager.ServerManager.Started || networkManager.ClientManager.Started)
+                throw new InvalidOperationException("This instance already has an active network connection.");
 
+            string requestedCode = string.IsNullOrWhiteSpace(roomCode)
+                ? MultiGameLobbyApi.GenerateRoomCode()
+                : roomCode;
             MultiGameLobby lobby = await _lobbyApi.CreateLobbyAsync(
-                roomCode, roomName, isPrivate, useMic, language);
+                requestedCode, roomName, isPrivate, useMic, language);
 
             _roomCode = lobby.join_code;
             CurrentLobby = lobby;
@@ -72,8 +75,8 @@ namespace MultiGame.Networking
         public async Task<MultiGameLobby> JoinAsync(string roomCode)
         {
             ValidateReferences();
-            if (networkManager.ClientManager.Started)
-                throw new InvalidOperationException("A client connection is already active.");
+            if (networkManager.ClientManager.Started || networkManager.ServerManager.Started)
+                throw new InvalidOperationException("A network connection is already active.");
 
             MultiGameLobby lobby = await _lobbyApi.JoinLobbyAsync(roomCode);
             _roomCode = lobby.join_code;
