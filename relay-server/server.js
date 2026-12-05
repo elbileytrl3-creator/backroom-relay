@@ -4,6 +4,7 @@
 "use strict";
 const http = require("http");
 const WebSocket = require("ws");
+const { createLobbyApi } = require("./supabase-lobbies");
 const PORT = Number(process.env.PORT || 8080);
 const MAX_GAME_ID_BYTES = 48;
 const MAX_PLAYERS = 255;
@@ -72,11 +73,17 @@ function parseHandshake(buf) {
 function createRelayServer(options = {}) {
     const logger = options.logger || console;
     const rooms = new Map();
+    const lobbyApi = options.lobbyApi || createLobbyApi(options.supabase || {});
 
     const httpServer = http.createServer((req, res) => {
-        if (req.url === "/health") {
+        const requestUrl = new URL(req.url, "http://localhost");
+        if (requestUrl.pathname.startsWith("/api/lobbies")) {
+            void lobbyApi.handle(req, res, requestUrl);
+            return;
+        }
+        if (requestUrl.pathname === "/health") {
             res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-            res.end(JSON.stringify({ ok: true, activeRooms: rooms.size, protocols: [1, 2] }));
+            res.end(JSON.stringify({ ok: true, activeRooms: rooms.size, protocols: [1, 2], lobbyApiConfigured: !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) }));
             return;
         }
         // Preserve the existing Render root health-check response.
