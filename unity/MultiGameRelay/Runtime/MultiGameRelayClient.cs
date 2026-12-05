@@ -222,7 +222,12 @@ namespace MultiGame.Networking
                             break;
                         case ClientLeft:
                             if (packet.Length >= 2)
-                                _events.Enqueue(new RelayServerMessage(RelayServerMessageType.ClientLeft, packet[1]));
+                            {
+                                if (!_isHost && packet[1] == 0xFF)
+                                    _events.Enqueue(new RelayServerMessage(RelayServerMessageType.HostDisconnected));
+                                else
+                                    _events.Enqueue(new RelayServerMessage(RelayServerMessageType.ClientLeft, packet[1]));
+                            }
                             break;
                         case RelayData:
                             if (_isHost)
