@@ -146,7 +146,13 @@ namespace MultiGame.Networking.FishNet
                         SetServerState(LocalConnectionState.Started);
                         if (_hostLocalClientRequested) StartLocalHostClient();
                     }
-                    else SetServerState(LocalConnectionState.Stopped);
+                    else
+                    {
+                        _hostLocalClientRequested = false;
+                        _localHostClient = false;
+                        if (_clientState != LocalConnectionState.Stopped) SetClientState(LocalConnectionState.Stopped);
+                        SetServerState(LocalConnectionState.Stopped);
+                    }
                 });
             }
             catch (Exception ex)
