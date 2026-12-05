@@ -211,6 +211,15 @@ namespace MultiGame.Networking.FishNet
                 case RelayServerMessageType.ClientLeft:
                     _mainThreadEvents.Enqueue(() => RemoveRemote(message.ClientId));
                     break;
+                case RelayServerMessageType.HostDisconnected:
+                    _mainThreadEvents.Enqueue(() =>
+                    {
+                        if (_clientState != LocalConnectionState.Stopped)
+                            SetClientState(LocalConnectionState.Stopped);
+                        _relay?.Dispose();
+                        _relay = null;
+                    });
+                    break;
                 case RelayServerMessageType.Data:
                     if (_isRelayHost)
                         _toServer.Enqueue(new Packet(message.Payload, 0, message.ClientId));
@@ -221,8 +230,21 @@ namespace MultiGame.Networking.FishNet
                     _mainThreadEvents.Enqueue(() =>
                     {
                         NetworkManager.LogWarning("MultiGame Relay rejected connection. Relay status: " + message.StatusCode);
-                        if (_isRelayHost) SetServerState(LocalConnectionState.Stopped);
+                        if (_isRelayHost)
+                        {
+                            foreach (int id in new List<int>(_remoteIds)) RemoveRemote(id);
+                            if (_localHostClient)
+                            {
+                                _localHostClient = false;
+                                _hostLocalClientRequested = false;
+                                SetClientState(LocalConnectionState.Stopped);
+                                HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Stopped, 0, Index));
+                            }
+                            SetServerState(LocalConnectionState.Stopped);
+                        }
                         else SetClientState(LocalConnectionState.Stopped);
+                        _relay?.Dispose();
+                        _relay = null;
                     });
                     break;
                 case RelayServerMessageType.Error:
