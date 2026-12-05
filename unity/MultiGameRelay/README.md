@@ -7,6 +7,7 @@ This folder contains the first reusable Unity client-side modules for the shared
 - `Runtime/MultiGameRelayClient.cs`: raw WebSocket relay client for protocol V2.
 - `Runtime/MultiGameIdentity.cs`: one ScriptableObject configuration per game.
 - `Runtime/MultiGameLobbyApi.cs`: Unity HTTP client for public lobbies, create/join, host heartbeat and delete.
+- `Runtime/MultiGameSessionController.cs`: high-level Host / Join / Leave coordinator with periodic host heartbeat.
 - `Runtime/FishNet/MultiGameRelayFishNetTransport.cs`: experimental FishNet 4.7.2R Transport adapter, written against the official 4.7.2 source tag.
 
 ## Setup
@@ -59,3 +60,10 @@ The relay server keeps protocol V1 for existing Backrooms builds and uses V2 roo
 6. Host: call `DeleteLobbyAsync` when closing the room.
 
 The `SUPABASE_SERVICE_ROLE_KEY` belongs only in Render environment variables. Never put it in Unity or a client build. The join endpoint is a pre-check, not an atomic slot reservation; the WebSocket relay remains authoritative for the actual player limit. The current lobby list is public-only and filters to the configured `gameId`.
+
+
+## Session controller
+
+Add `MultiGameSessionController` to a persistent GameObject. Assign the scene's FishNet `NetworkManager`, the per-game `MultiGameIdentity` asset and the `MultiGameRelayFishNetTransport` component. UI buttons can call `CreateAndHostAsync`, `JoinAsync` and `LeaveAsync`. Call `SetGameStarted(true)` when the match begins. The controller refreshes the lobby row every 15 seconds by default.
+
+This coordinator is a first integration layer, not a finished lobby UI. The host should create the database lobby before starting FishNet; joiners validate the row before opening the relay connection. The relay itself enforces the real player cap.
