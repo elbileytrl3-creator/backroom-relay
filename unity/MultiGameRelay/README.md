@@ -6,6 +6,7 @@ This folder contains the first reusable Unity client-side modules for the shared
 
 - `Runtime/MultiGameRelayClient.cs`: raw WebSocket relay client for protocol V2.
 - `Runtime/MultiGameIdentity.cs`: one ScriptableObject configuration per game.
+- `Runtime/FishNet/MultiGameRelayFishNetTransport.cs`: experimental FishNet 4.7.2R Transport adapter, written against the official 4.7.2 source tag.
 
 ## Setup
 
@@ -34,8 +35,12 @@ After acceptance:
 - Server notifications: `0xA1 clientId` joined, `0xA2 clientId` left.
 - Status: `0xA0` accepted, `0xE1` room already exists, `0xE2` invalid handshake/room, `0xE3` room full.
 
-## Integration status
+## FishNet 4.7.2R adapter (experimental)
 
-This is not yet a FishNet `Transport` subclass. FishNet's exact installed package revision and transport API must be pinned before writing the adapter; this avoids shipping a class that does not compile against the user's installed version. Existing Backrooms transport/scripts remain untouched.
+The adapter subclasses `FishNet.Transporting.Transport` and targets the official FishNet 4.7.2 source tag (the Asset Store release reported by the project). It uses the relay as a reliable WebSocket transport; FishNet channel IDs are carried as reliable data and are not mapped to separate unreliable delivery. Host mode uses an in-process loopback for the host player.
+
+Setup: copy the entire `Runtime` folder into your Unity project, add `MultiGameRelayFishNetTransport` to the NetworkManager GameObject, assign the `MultiGameIdentity` asset, select this transport in the NetworkManager Transport field, and set the room code before starting host/client. Do not remove FishNet or the existing Backrooms transport.
+
+**Not yet verified in the Unity Editor.** Compile and run a two-build test before using it in a real playtest. Known current limitations: remote kick is not implemented in the relay protocol; all traffic is reliable; a host must create the lobby/code before starting FishNet; the adapter is an experimental first pass and may need small API adjustments if the Asset Store package differs from the public 4.7.2 tag. Existing Backrooms transport/scripts remain untouched.
 
 The relay server keeps protocol V1 for existing Backrooms builds and uses V2 room keys scoped by `gameId`. Do not deploy server changes as part of this Unity package step.
