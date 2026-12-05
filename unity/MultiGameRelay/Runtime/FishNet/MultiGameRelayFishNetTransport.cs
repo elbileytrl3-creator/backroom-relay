@@ -105,6 +105,7 @@ namespace MultiGame.Networking.FishNet
             {
                 if (_serverState != LocalConnectionState.Stopped) return false;
                 _isRelayHost = true;
+                _maximumClients = Mathf.Max(1, identity.MaxPlayers - 1); // Identity max includes the host.
                 SetServerState(LocalConnectionState.Starting);
                 _relay = new MultiGameRelayClient();
                 _relay.MessageReceived += OnRelayMessage;
