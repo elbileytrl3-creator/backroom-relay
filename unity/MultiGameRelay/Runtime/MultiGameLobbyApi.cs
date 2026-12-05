@@ -64,6 +64,15 @@ namespace MultiGame.Networking
         public string HostToken => _hostToken;
         public string ApiBaseUrl { get; }
 
+        public static string GenerateRoomCode()
+        {
+            const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+            char[] code = new char[6];
+            for (int i = 0; i < code.Length; i++)
+                code[i] = alphabet[UnityEngine.Random.Range(0, alphabet.Length)];
+            return new string(code);
+        }
+
         public MultiGameLobbyApi(MultiGameIdentity identity)
         {
             _identity = identity != null ? identity : throw new ArgumentNullException(nameof(identity));
