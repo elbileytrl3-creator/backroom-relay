@@ -67,6 +67,7 @@ namespace MultiGame.Networking
         private const byte RoomFull = 0xE3;
 
         private readonly ConcurrentQueue<RelayServerMessage> _events = new ConcurrentQueue<RelayServerMessage>();
+        private readonly ConcurrentQueue<RelayConnectionState> _stateEvents = new ConcurrentQueue<RelayConnectionState>();
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
         private ClientWebSocket _socket;
         private CancellationTokenSource _cancellation;
@@ -187,6 +188,10 @@ namespace MultiGame.Networking
         public void Pump(int maxMessages = 256)
         {
             int count = 0;
+            while (count++ < maxMessages && _stateEvents.TryDequeue(out RelayConnectionState state))
+                StateChanged?.Invoke(state);
+
+            count = 0;
             while (count++ < maxMessages && _events.TryDequeue(out RelayServerMessage message))
                 MessageReceived?.Invoke(message);
         }
@@ -315,7 +320,7 @@ namespace MultiGame.Networking
         private void SetState(RelayConnectionState state)
         {
             State = state;
-            StateChanged?.Invoke(state);
+            _stateEvents.Enqueue(state);
         }
 
         private void EnsureConnected()
