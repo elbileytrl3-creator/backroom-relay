@@ -29,6 +29,7 @@ namespace MultiGame.Networking.FishNet
         private LocalConnectionState _serverState = LocalConnectionState.Stopped;
         private bool _isRelayHost;
         private bool _localHostClient;
+        private bool _hostLocalClientRequested;
         private int _maximumClients = 254;
 
         private struct Packet
@@ -83,6 +84,7 @@ namespace MultiGame.Networking.FishNet
 
         public override RemoteConnectionState GetConnectionState(int connectionId)
         {
+            if (connectionId == -1 && _localHostClient) return RemoteConnectionState.Started;
             return _remoteIds.Contains(connectionId) ? RemoteConnectionState.Started : RemoteConnectionState.Stopped;
         }
 
@@ -113,12 +115,13 @@ namespace MultiGame.Networking.FishNet
             if (_clientState != LocalConnectionState.Stopped) return false;
             // FishNet Host mode starts the server and client on the same transport.
             // In that case the local client is connected directly to the local server.
-            if (_serverState == LocalConnectionState.Started && _isRelayHost)
+            if (_isRelayHost && (_serverState == LocalConnectionState.Started || _serverState == LocalConnectionState.Starting))
             {
+                _hostLocalClientRequested = true;
                 _localHostClient = true;
                 SetClientState(LocalConnectionState.Starting);
-                SetClientState(LocalConnectionState.Started);
-                QueueRemoteState(RemoteConnectionState.Started, -1);
+                if (_serverState == LocalConnectionState.Started)
+                    StartLocalHostClient();
                 return true;
             }
 
@@ -136,7 +139,15 @@ namespace MultiGame.Networking.FishNet
             {
                 await _relay.ConnectAsHostAsync(identity.RelayWebSocketUrl, identity.GameId,
                     roomCode, identity.MaxPlayers).ConfigureAwait(false);
-                _mainThreadEvents.Enqueue(() => SetServerState(LocalConnectionState.Started));
+                _mainThreadEvents.Enqueue(() =>
+                {
+                    if (_relay != null && _relay.State == RelayConnectionState.Connected)
+                    {
+                        SetServerState(LocalConnectionState.Started);
+                        if (_hostLocalClientRequested) StartLocalHostClient();
+                    }
+                    else SetServerState(LocalConnectionState.Stopped);
+                });
             }
             catch (Exception ex)
             {
@@ -146,6 +157,14 @@ namespace MultiGame.Networking.FishNet
                     SetServerState(LocalConnectionState.Stopped);
                 });
             }
+        }
+
+        private void StartLocalHostClient()
+        {
+            if (!_hostLocalClientRequested || _clientState == LocalConnectionState.Started) return;
+            _hostLocalClientRequested = false;
+            SetClientState(LocalConnectionState.Started);
+            HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Started, -1, Index));
         }
 
         private async Task ConnectClientAsync()
@@ -299,6 +318,13 @@ namespace MultiGame.Networking.FishNet
             {
                 if (_serverState == LocalConnectionState.Stopped) return false;
                 SetServerState(LocalConnectionState.Stopping);
+                if (_localHostClient)
+                {
+                    _localHostClient = false;
+                    _hostLocalClientRequested = false;
+                    SetClientState(LocalConnectionState.Stopped);
+                    HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Stopped, -1, Index));
+                }
                 foreach (int id in new List<int>(_remoteIds)) RemoveRemote(id);
                 _relay?.Dispose();
                 _relay = null;
@@ -312,6 +338,7 @@ namespace MultiGame.Networking.FishNet
             if (_localHostClient)
             {
                 _localHostClient = false;
+                _hostLocalClientRequested = false;
                 QueueRemoteState(RemoteConnectionState.Stopped, -1);
             }
             else
