@@ -232,9 +232,9 @@ namespace MultiGame.Networking.FishNet
                     break;
                 case RelayServerMessageType.Data:
                     if (_isRelayHost)
-                        _toServer.Enqueue(new Packet(message.Payload, 0, message.ClientId));
+                        _toServer.Enqueue(new Packet(message.Payload, message.ChannelId, message.ClientId));
                     else
-                        _toClient.Enqueue(new Packet(message.Payload, 0, -1));
+                        _toClient.Enqueue(new Packet(message.Payload, message.ChannelId, -1));
                     break;
                 case RelayServerMessageType.Rejected:
                     _mainThreadEvents.Enqueue(() =>
@@ -312,14 +312,14 @@ namespace MultiGame.Networking.FishNet
         {
             byte[] copy = Copy(segment);
             if (_localHostClient)
-                _toServer.Enqueue(new Packet(copy, 0, 0));
+                _toServer.Enqueue(new Packet(copy, channelId, 0));
             else if (!_isRelayHost && _relay != null)
-                _ = SendClientPacketAsync(copy);
+                _ = SendClientPacketAsync(channelId, copy);
         }
 
-        private async Task SendClientPacketAsync(byte[] payload)
+        private async Task SendClientPacketAsync(byte channelId, byte[] payload)
         {
-            try { await _relay.SendToHostAsync(payload).ConfigureAwait(false); }
+            try { await _relay.SendToHostAsync(channelId, payload).ConfigureAwait(false); }
             catch (Exception ex) { _mainThreadEvents.Enqueue(() => NetworkManager.LogWarning("Relay send failed: " + ex.Message)); }
         }
 
@@ -328,16 +328,16 @@ namespace MultiGame.Networking.FishNet
             byte[] copy = Copy(segment);
             if (connectionId == 0 && _localHostClient)
             {
-                _toClient.Enqueue(new Packet(copy, 0, -1));
+                _toClient.Enqueue(new Packet(copy, channelId, -1));
                 return;
             }
             if (_isRelayHost && _relay != null && connectionId >= 1 && connectionId <= 254)
-                _ = SendHostPacketAsync((byte)connectionId, copy);
+                _ = SendHostPacketAsync((byte)connectionId, channelId, copy);
         }
 
-        private async Task SendHostPacketAsync(byte clientId, byte[] payload)
+        private async Task SendHostPacketAsync(byte clientId, byte channelId, byte[] payload)
         {
-            try { await _relay.SendToClientAsync(clientId, payload).ConfigureAwait(false); }
+            try { await _relay.SendToClientAsync(clientId, channelId, payload).ConfigureAwait(false); }
             catch (Exception ex) { _mainThreadEvents.Enqueue(() => NetworkManager.LogWarning("Relay send failed: " + ex.Message)); }
         }
 
