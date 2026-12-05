@@ -312,7 +312,7 @@ namespace MultiGame.Networking.FishNet
         {
             byte[] copy = Copy(segment);
             if (_localHostClient)
-                _toServer.Enqueue(new Packet(copy, channelId, 0));
+                _toServer.Enqueue(new Packet(copy, 0, 0));
             else if (!_isRelayHost && _relay != null)
                 _ = SendClientPacketAsync(copy);
         }
@@ -328,7 +328,7 @@ namespace MultiGame.Networking.FishNet
             byte[] copy = Copy(segment);
             if (connectionId == 0 && _localHostClient)
             {
-                _toClient.Enqueue(new Packet(copy, channelId, -1));
+                _toClient.Enqueue(new Packet(copy, 0, -1));
                 return;
             }
             if (_isRelayHost && _relay != null && connectionId >= 1 && connectionId <= 254)
