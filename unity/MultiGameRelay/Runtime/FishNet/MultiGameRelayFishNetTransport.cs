@@ -84,7 +84,7 @@ namespace MultiGame.Networking.FishNet
 
         public override RemoteConnectionState GetConnectionState(int connectionId)
         {
-            if (connectionId == -1 && _localHostClient) return RemoteConnectionState.Started;
+            if (connectionId == 0 && _localHostClient) return RemoteConnectionState.Started;
             return _remoteIds.Contains(connectionId) ? RemoteConnectionState.Started : RemoteConnectionState.Stopped;
         }
 
@@ -170,8 +170,8 @@ namespace MultiGame.Networking.FishNet
         {
             if (!_hostLocalClientRequested || _clientState == LocalConnectionState.Started) return;
             _hostLocalClientRequested = false;
+            HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Started, 0, Index));
             SetClientState(LocalConnectionState.Started);
-            HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Started, -1, Index));
         }
 
         private async Task ConnectClientAsync()
@@ -267,7 +267,7 @@ namespace MultiGame.Networking.FishNet
         {
             byte[] copy = Copy(segment);
             if (_localHostClient)
-                _toServer.Enqueue(new Packet(copy, channelId, -1));
+                _toServer.Enqueue(new Packet(copy, channelId, 0));
             else if (!_isRelayHost && _relay != null)
                 _ = SendClientPacketAsync(copy);
         }
@@ -281,7 +281,7 @@ namespace MultiGame.Networking.FishNet
         public override void SendToClient(byte channelId, ArraySegment<byte> segment, int connectionId)
         {
             byte[] copy = Copy(segment);
-            if (connectionId == -1 && _localHostClient)
+            if (connectionId == 0 && _localHostClient)
             {
                 _toClient.Enqueue(new Packet(copy, channelId, -1));
                 return;
@@ -330,7 +330,7 @@ namespace MultiGame.Networking.FishNet
                     _localHostClient = false;
                     _hostLocalClientRequested = false;
                     SetClientState(LocalConnectionState.Stopped);
-                    HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Stopped, -1, Index));
+                    HandleRemoteConnectionState(new RemoteConnectionStateArgs(RemoteConnectionState.Stopped, 0, Index));
                 }
                 foreach (int id in new List<int>(_remoteIds)) RemoveRemote(id);
                 _relay?.Dispose();
@@ -346,7 +346,7 @@ namespace MultiGame.Networking.FishNet
             {
                 _localHostClient = false;
                 _hostLocalClientRequested = false;
-                QueueRemoteState(RemoteConnectionState.Stopped, -1);
+                QueueRemoteState(RemoteConnectionState.Stopped, 0);
             }
             else
             {
